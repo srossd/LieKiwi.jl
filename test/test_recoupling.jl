@@ -558,6 +558,32 @@ end
               Float64(fsymbol(j(25), j(27), j(27), j(31), j(34), j(46); T = BigFloat)[1]) atol = 1e-13
     end
 
+    @testset "Float64 stability of deep lowering" begin
+        # intertwiners into a small irrep of a product of large ones, down to the lowest
+        # weight; plain lowering is wrong by 10⁻³ (p = 80) up to 10⁴⁰ (p = 163) here
+        j(p) = Irrep(SU(2), p)
+        exact(args...) = Float64(fsymbol(args...; T = Rational{BigInt})[1])
+        for args in ((j(40), j(40), j(40), j(20), j(48), j(20)), (j(80), j(80), j(80), j(0), j(80), j(80)),
+                     (j(120), j(120), j(120), j(60), j(78), j(120)), (j(163), j(163), j(163), j(81), j(104), j(162)),
+                     (j(163), j(163), j(163), j(1), j(162), j(164)))
+            @test fsymbol(args...)[1] ≈ exact(args...) atol = 1e-12
+        end
+        # F^{abc}_1 is orthogonal; for a multiplicity-free vertex it is a sign
+        s(p, q) = Irrep(SU(3), p, q)
+        for p in (30, 48)
+            @test abs(fsymbol(s(p, 0), s(0, p), s(4, 4), s(0, 0), s(4, 4), s(0, p))[1]) ≈ 1 atol = 1e-12
+        end
+        F = fsymbol(s(6, 6), s(6, 6), s(2, 2), s(0, 0), s(2, 2), s(6, 6))[:, 1, :, 1]
+        @test F' * F ≈ I atol = 1e-12
+        # every weight space, against BigFloat, with multiplicity and in both bases
+        for (a, c) in ((s(4, 4), s(2, 2)), (Irrep(Sp(4), 2, 2), Irrep(Sp(4), 2, 2)), (Irrep(G_series(2), 1, 1), Irrep(G_series(2), 1, 1))),
+            basis in (a.algebra == SU(3) ? (:lowering, :gelfand_tsetlin) : (:lowering,))
+            X = RK.intertwiner(a, conjugate(a), c; basis); Y = RK.intertwiner(a, conjugate(a), c; basis, T = BigFloat)
+            @test X.N > 1
+            @test maximum(norm(RK._phi(X, k) - RK._phi(Y, k), Inf) for k in 1:length(X.Mc.ws)) < 1e-11
+        end
+    end
+
     @testset "Float64 stability of deep weight spaces" begin
         # The canonical basis is the Gram–Schmidt orthonormalisation of the exact
         # (Shapovalov) basis; compare in high precision.  G₂ (1,3) and (0,4) used to

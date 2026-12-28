@@ -7,13 +7,14 @@
 # * Keys are strings built from the algebra (series and rank), the Dynkin labels,
 #   the basis and the scalar type, plus `_DISK_CACHE_FORMAT`; a file is named by the
 #   SHA-1 of its key and stores the key, so a collision reads as a miss.  Bump
-#   `_DISK_CACHE_FORMAT` whenever a basis or multiplicity convention changes, so that
-#   old entries are ignored rather than mixed with new ones.
+#   `_DISK_CACHE_FORMAT` whenever a basis or multiplicity convention changes, or
+#   stored values turn out to be wrong, so that old entries are ignored rather than
+#   mixed with new ones.  (2: Float64 symbols of large irreps were inaccurate.)
 # * Writes go to a temporary file that is then renamed, so concurrent processes can
 #   share a directory.
 # * A corrupt or unreadable file is treated as a miss.
 
-const _DISK_CACHE_FORMAT = 1
+const _DISK_CACHE_FORMAT = 2
 const _DISK_CACHE_ON = Ref(false)
 const _DISK_CACHE_DIR = Ref{String}("")
 

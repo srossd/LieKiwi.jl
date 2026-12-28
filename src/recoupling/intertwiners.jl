@@ -31,6 +31,18 @@
 # The image φ(V_c(λ)) of a lower weight space follows from φ(Fᵢ v) = Δ(Fᵢ) φ(v):
 # with S = [F₁ F₂ …] : ⊕ᵢ V_c(λ + αᵢ) → V_c(λ) (surjective for λ ≠ c),
 # φ_λ = [Δ(Fᵢ) φ_{λ+αᵢ}]ᵢ S⁺ for any right inverse S⁺.
+#
+# In floating point this recursion alone is unstable.  Rounding errors leak into the
+# other irreps c′ of V_a ⊗ V_b, and a step multiplies the c′ component by some ρ (for
+# su(2), ρ² = s′/s with s = (J−m)(J+m+1), likewise s′), which exceeds 1 for c′ larger than
+# c and compounds exponentially with the depth: the spin-39 channel of two spins 163/2
+# loses 40 digits before the bottom.  Solving the raising equations
+# Δ(Eᵢ) φ_λ = φ_{λ+αᵢ} Eᵢ instead multiplies it by 1/ρ, and is unstable for smaller c′.
+# So floating-point images solve the balanced combination of the two,
+#     S φ_λ + φ_λ M = 2 B,   S = Σᵢ Δ(Fᵢ)Δ(Eᵢ),  M = Σᵢ FᵢEᵢ on V_c(λ),
+#     B = Σᵢ Δ(Fᵢ) φ_{λ+αᵢ} Eᵢ
+# (lowering says φ M = B, raising implies S φ = B), whose factor 2ρ/(1 + ρ²) never
+# exceeds 1.  See `_balance_phi!`.
 
 """
     PairLayout
@@ -326,6 +338,112 @@ function _apply_lower(Ma::IrrepModule{T}, Mb::IrrepModule{T}, i::Int, Lsrc::Pair
     return Z
 end
 
+# Δ(Eᵢ) = Eᵢ ⊗ 1 + 1 ⊗ Eᵢ applied to the columns of `Y` (layout `Lsrc`, weight μ), giving
+# columns with layout `Ldst` (weight μ + αᵢ).  The transpose of `_apply_lower` in
+# orthonormal bases.
+function _apply_raise(Ma::IrrepModule{T}, Mb::IrrepModule{T}, i::Int, Lsrc::PairLayout,
+                      Y::AbstractMatrix{T}, Ldst::PairLayout) where {T}
+    wa, wb = Ma.ws, Mb.ws
+    m = size(Y, 2)
+    Z = zeros(T, Ldst.total, m)
+    for p in eachindex(Lsrc.ka)
+        ka, kb = Lsrc.ka[p], Lsrc.kb[p]
+        ma, mb = wa.mult[ka], wb.mult[kb]
+        r = _blockrange(Lsrc, p, ma, mb)
+        kau, kbu = wa.up[i, ka], wb.up[i, kb]
+        if kau != 0
+            r1 = _blockrange(Ldst, Ldst.block[(kau, kb)], wa.mult[kau], mb)
+            for col in 1:m
+                mul!(reshape(view(Z, r1, col), wa.mult[kau], mb), Ma.E[i, ka],
+                     reshape(view(Y, r, col), ma, mb), one(T), one(T))
+            end
+        end
+        if kbu != 0
+            r2 = _blockrange(Ldst, Ldst.block[(ka, kbu)], ma, wb.mult[kbu])
+            EbT = transpose(Mb.E[i, kb])
+            for col in 1:m
+                mul!(reshape(view(Z, r2, col), ma, wb.mult[kbu]),
+                     reshape(view(Y, r, col), ma, mb), EbT, one(T), one(T))
+            end
+        end
+    end
+    return Z
+end
+
+# Replace `out` ≈ φ(V_c(kc)) (total × mult_c × N, orthonormal bases), obtained by lowering,
+# by the solution of S φ + φ M = 2B (see the top of the file), by conjugate gradients.
+function _balance_phi!(out::Array{T, 3}, X::Intertwiner{T}, kc::Int, Ld::PairLayout) where {T}
+    Ma, Mb, Mc = X.Ma, X.Mb, X.Mc
+    tot, mc, N = size(out)
+    flat(Y) = reshape(Y, tot, mc * N)
+    simple = Int[]; Lu = PairLayout[]; rhs = Matrix{T}[]       # rhs = φ_{λ+αᵢ} Eᵢ
+    M = zeros(T, mc, mc)
+    for i in 1:size(Mc.ws.up, 1)
+        ku = Mc.ws.up[i, kc]
+        if ku != 0
+            Yu = _phi(X, ku); Ec = Mc.E[i, kc]
+            push!(simple, i); push!(Lu, _layout(X, ku))
+            push!(rhs, reduce(hcat, [view(Yu, :, :, k) * Ec for k in 1:N]))
+            M .+= transpose(Ec) * Ec
+        else      # λ + αᵢ is not a weight of c: Δ(Eᵢ) φ_λ = 0
+            w = _raised_weight(Ma.ws, Mb.ws, Ld, i)
+            w === nothing && continue
+            L = PairLayout(Ma.ws, Mb.ws, w)
+            push!(simple, i); push!(Lu, L); push!(rhs, zeros(T, L.total, mc * N))
+        end
+    end
+    raise(Y) = [_apply_raise(Ma, Mb, i, Ld, flat(Y), L) for (i, L) in zip(simple, Lu)]
+    lower(R) = reshape(sum(_apply_lower(Ma, Mb, i, L, r, Ld) for (i, L, r) in zip(simple, Lu, R)), tot, mc, N)
+    function times_M(Y)
+        Z = similar(Y)
+        for k in 1:N
+            mul!(view(Z, :, :, k), view(Y, :, :, k), M)
+        end
+        return Z
+    end
+    size2(R) = sum(r -> sum(abs2, r), R)
+    # rounding level: eps times the size of S (squared matrix elements) and of M
+    s = tr(M) / mc
+    for p in eachindex(Ld.ka), i in simple
+        Ma.ws.up[i, Ld.ka[p]] == 0 || (s = max(s, sum(abs2, Ma.E[i, Ld.ka[p]])))
+        Mb.ws.up[i, Ld.kb[p]] == 0 || (s = max(s, sum(abs2, Mb.E[i, Ld.kb[p]])))
+    end
+    target2 = (4 * eps(T))^2 * s * tr(M) / mc * sum(abs2, out)
+    # out M = B already, so the residual is B − S out
+    R = lower(rhs .- raise(out))
+    γ = sum(abs2, R)
+    P = copy(R)
+    for _ in 1:_BALANCE_MAXITER
+        γ <= target2 && break
+        EP = raise(P)
+        PM = times_M(P)
+        α = γ / (size2(EP) + dot(P, PM))
+        out .+= α .* P
+        R .-= α .* (lower(EP) .+ PM)
+        γnew = sum(abs2, R)
+        P .= R .+ (γnew / γ) .* P
+        γ = γnew
+    end
+    # violation of the raising equations: a backstop, expected to stay at the rounding level
+    err = sqrt(size2(rhs .- raise(out)) / (s * mc * N))
+    err <= sqrt(eps(T)) / 100 ||
+        @warn "$(Mc_label(Ma, Mb, Mc.ws.irrep.dynkin_labels)): Clebsch–Gordan coefficients computed in $T " *
+              "are inaccurate (relative error about $(Float64(err))); use T = BigFloat or an exact scalar type" maxlog = 10
+    return out
+end
+
+const _BALANCE_MAXITER = 200
+
+# weight μ + αᵢ for the weight μ of the layout `L`
+function _raised_weight(wa::WeightStructure, wb::WeightStructure, L::PairLayout, i::Int)
+    for p in eachindex(L.ka)
+        ka, kb = L.ka[p], L.kb[p]
+        wa.up[i, ka] == 0 || return wa.weights[wa.up[i, ka]] .+ wb.weights[kb]
+        wb.up[i, kb] == 0 || return wa.weights[ka] .+ wb.weights[wb.up[i, kb]]
+    end
+    return nothing
+end
+
 """
     _phi(X::Intertwiner, kc) -> Array (total × mult_c(kc) × N)
 
@@ -348,6 +466,7 @@ function _phi(X::Intertwiner{T}, kc::Int) where {T}
             end
             out[:, :, k] = reduce(hcat, pieces) * Rinv
         end
+        _isfloat(T) && X.N > 0 && _balance_phi!(out, X, kc, Ld)
         X.phi[kc] = out
         return out
     end

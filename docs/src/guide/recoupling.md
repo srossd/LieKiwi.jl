@@ -342,6 +342,15 @@ Float64 generators of ``G_2`` ``[1,3]`` and ``[0,4]`` agree to ``10^{-11}`` and
 ``7·10^{-11}``, and those of ``\mathfrak{so}(9)`` ``[0,2,0,2]`` to ``3·10^{-12}``.  For more
 digits use `T = BigFloat`; for exact values, `T = Rational{BigInt}`.
 
+The Clebsch–Gordan coefficients of ``c ⊂ a ⊗ b`` below the highest weight of ``c`` have
+the same problem.  Lowering step by step amplifies the rounding errors that leak into
+larger irreps of ``a ⊗ b``, exponentially in the depth, and solving the raising equations
+instead amplifies those in smaller ones.  In floating point LieKiwi solves the balanced
+combination of the two, which amplifies neither.  For ``\mathfrak{su}(2)`` with
+``a = b`` of spin ``163/2``, the coefficients agree with exact ones to about ``10^{-13}`` for
+every ``c``.  As a safeguard the raising equations are checked at each weight, and a warning is
+issued if they are violated by more than about ``10^{-10}``.
+
 Each construction step involves only small dense matrices.  On a busy machine,
 multithreaded BLAS can make these much slower than a single thread (20× in one
 measurement on an oversubscribed 16-core machine).  If LieKiwi runs alongside other
