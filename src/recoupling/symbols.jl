@@ -313,10 +313,14 @@ end
 
 The 1j symbol ϰ_a = ±1 defined by `twoj(ā) = ϰ_a · transpose(twoj(a))`.  For
 self-conjugate `a` this is the Frobenius–Schur indicator; it always equals
-TensorKit's Frobenius–Schur phase `sign(F^{a ā a}_a[1, 1])`.  In the lowering basis
-it is computed once, in exact arithmetic, and cached per irrep.
+TensorKit's Frobenius–Schur phase `sign(F^{a ā a}_a[1, 1])`.  For self-conjugate `a`
+it is read off the highest weight ([`frobenius_schur_indicator`](@ref)); otherwise it
+is computed once from the 2j symbols (in exact arithmetic in the lowering basis) and
+cached per irrep.
 """
 function onej(a::Irrep; basis::Symbol = :lowering, T::Type = Float64)
+    # a = ā: Z_a = ϰ_a Z_aᵀ, so ϰ_a is the Frobenius–Schur indicator in any basis
+    is_self_conjugate(a) && return frobenius_schur_indicator(a)
     return _memo(() -> _onej(a, basis), (:onej, a.algebra, a.dynkin_labels, basis))::Int
 end
 

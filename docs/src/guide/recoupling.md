@@ -152,7 +152,8 @@ symbol has a raw form, `normalized = false`, that takes no square roots:
 | `fusion_tensor(a,b,c; T)` | `(C, gram_a, gram_b, gram_c, norms2)` | ``(R_a ⊗ R_b)\, C_μ R_c^{-1}/\sqrt{n_μ}`` |
 | `ninej(…; T)`, `contract_diagram(…; T)` | `(value, scale2)` | ``\sqrt{\text{scale2}}\,\text{value}``, entry by entry |
 
-The 1j symbol `onej(a)` is a sign computed once, exactly, and cached per irrep.
+The 1j symbol `onej(a)` is a sign: the Frobenius–Schur indicator for self-conjugate
+`a`, and otherwise computed once, exactly, and cached per irrep.
 
 ### Prime fields
 

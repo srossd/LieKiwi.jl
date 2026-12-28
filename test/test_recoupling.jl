@@ -270,9 +270,16 @@ end
             @test Z[1, end] > 0                               # Z[hw(a), lw(ā)] > 0
             @test norm(Zb - κ * transpose(Z), Inf) < 1e-11
             @test onej(conjugate(a)) == κ
+            @test κ == RK._onej(a, :lowering)                 # the sign relating the 2j symbols
             is_self_conjugate(a) && @test κ == frobenius_schur_indicator(a)
             u = RK._unit(a.algebra)
             @test κ == sign(fsymbol(a, conjugate(a), a, a, u, u)[1])   # TensorKit's FS phase
+        end
+        # self-conjugate irreps: read off the highest weight, without building 2j symbols
+        for (a, κ) in ((Irrep(G_series(2), 3, 1), 1), (Irrep(Sp(6), 3, 1, 0), -1))
+            @test dimension(a) == 448
+            @test onej(a) == onej(a; basis = :gelfand_tsetlin) == κ
+            @test !haskey(RK._MEMO, (:onej, a.algebra, a.dynkin_labels, :lowering))
         end
         # su(2): 2j symbol (−1)^{j−m} δ_{m',−m} and Wigner's 3j symbol
         for j in 0:1//2:3
