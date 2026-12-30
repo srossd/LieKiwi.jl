@@ -197,6 +197,20 @@ function _highest_weight_vectors(Ma::IrrepModule{T}, Mb::IrrepModule{T}, c::Vect
     G = [_inner(Ma, Mb, L, view(X, :, k), view(X, :, l)) for k in 1:N, l in 1:N]
     Gb = isorthonormal(Mb) ? Matrix{T}(I, mb0, mb0) : Mb.gram[kb0]
     t = transpose(U) * Gb                       # t[k, j] = ⟨X_k, v_a ⊗ f_j⟩
+    coeffs, norms2, used = _multiplicity_basis(G, t, pivots, Mc_label(Ma, Mb, c))
+    return L, X * coeffs, norms2, used
+end
+
+"""
+    _multiplicity_basis(G, t, pivots, label) -> (coeffs, norms2, used)
+
+LieKiwi's multiplicity convention: Gram–Schmidt of the projections Π_K(v_a ⊗ f_j) on the space K of
+highest-weight vectors, for any basis X_k of K with `G[k, l] = ⟨X_k, X_l⟩` and
+`t[k, j] = ⟨X_k, v_a ⊗ f_j⟩`.  The columns of `coeffs` are coordinates in the basis X_k.
+"""
+function _multiplicity_basis(G::Matrix{T}, t::Matrix{T}, pivots::Union{Nothing, Vector{Int}},
+                             label::String) where {T}
+    N, mb0 = size(t)
     coeffs = _solve(G, t)                       # column j: Π_K(v_a ⊗ f_j) in the X basis
     refs = [transpose(coeffs[:, j]) * G * coeffs[:, j] for j in 1:mb0]   # ‖Π_K(v_a ⊗ f_j)‖²
     maxref = _isfloat(T) ? maximum(refs) : zero(T)
@@ -216,7 +230,7 @@ function _highest_weight_vectors(Ma::IrrepModule{T}, Mb::IrrepModule{T}, c::Vect
             r <= _tol(T) * refs[j] && continue
         elseif iszero(r)
             pivots === nothing && continue
-            error("multiplicity basis of $(Mc_label(Ma, Mb, c)) degenerates modulo ",
+            error("multiplicity basis of $label degenerates modulo ",
                   "$(T.parameters[1]); use another prime")
         end
         if _isfloat(T)
@@ -229,9 +243,9 @@ function _highest_weight_vectors(Ma::IrrepModule{T}, Mb::IrrepModule{T}, c::Vect
         length(basis) == N && break
     end
     length(basis) == N ||
-        error("could not fix the multiplicity basis of $(Mc_label(Ma, Mb, c)) (found $(length(basis)) of $N ",
+        error("could not fix the multiplicity basis of $label (found $(length(basis)) of $N ",
               "independent projections; for Float64 try T = BigFloat)")
-    return L, X * reduce(hcat, basis), norms2, used
+    return reduce(hcat, basis), norms2, used
 end
 
 Mc_label(Ma, Mb, c) = "$(Ma.ws.irrep.dynkin_labels) ⊗ $(Mb.ws.irrep.dynkin_labels) → $c"

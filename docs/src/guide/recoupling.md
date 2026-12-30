@@ -228,9 +228,20 @@ F- and R-symbols and fusion tensors keep the channels described under *Conventio
 
 ### Cost
 
-The cost grows with the number of legs that are open at the same time.  LieKiwi orders the vertices
-to keep this small.  Exact arithmetic is slower than `Float64` mostly through the modules
-of the intermediate irreps.
+The cost grows with the number of legs that are open at the same time.  LieKiwi searches for an
+order of the vertices that keeps this small, with a greedy start and up to a second of simulated
+annealing for larger diagrams.
+
+Intermediate irreps can be much larger than those of the edges, but their modules are not needed.  By
+the Parthasarathy–Ranga Rao–Varadarajan theorem, a tree ``(p \otimes a \to e) \otimes b \to d`` is a
+vector in one weight space of ``V_a \otimes V_b``, in which ``p`` only appears through its Dynkin labels,
+and exchanges and contractions of legs act on these vectors.  So diagrams with small irreps on the
+edges stay cheap for exceptional algebras: the Tutte–Coxeter graph, with 30 vertices, takes seconds
+with the **56** of ``E_7`` on a Hamiltonian cycle and the adjoint on the other edges.
+
+In `Float64` this method loses digits if the edges carry large irreps, such as spins above 10 of
+``\mathfrak{su}(2)``.  LieKiwi checks that the recoupling matrices are orthogonal, and otherwise builds
+the modules of the intermediate irreps.  Exact arithmetic does not need this and can be faster there.
 
 ## TensorKit
 
@@ -324,7 +335,8 @@ highest weights: for ``F^{a\,b\,c}_d[e, f]`` the contraction is on the highest-w
 vector of ``d``, so with small ``b`` and ``c`` (for example two adjoints) only the top
 layers of ``a``, ``d`` and ``e`` are built.  For ``\mathfrak{so}(9)`` with ``a = d =
 [0,1,0,2]`` and ``e = [0,2,0,2]`` that is depth 14 of 48, and the F-symbol costs about
-a tenth of building the full modules.  A partially built module agrees exactly with the
+a tenth of building the full modules.  With an exact scalar type and an ``a`` much larger than
+``b`` and ``c``, only modules of ``b``, ``c`` and ``f`` are built.  A partially built module agrees exactly with the
 complete one on every weight space it has; [`irrep_module`](@ref),
 [`generators`](@ref) and [`fusion_tensor`](@ref) always use complete modules.
 

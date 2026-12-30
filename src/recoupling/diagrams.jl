@@ -5,17 +5,21 @@
 #
 #     1 ⊗ x₁ → c₁ (μ₁),   c₁ ⊗ x₂ → c₂ (μ₂),   …,   cₙ₋₁ ⊗ xₙ → 1 (μₙ),
 #
-# built from the raw (rational gauge) intertwiners, see `symbols.jl`.  Three moves evaluate any
-# diagram:
+# Three moves evaluate any diagram:
 #
 #   * a new vertex (a, b, c) appends 1 ⊗ a → a, a ⊗ b → c̄ (μ), c̄ ⊗ c → 1 to every tree;
-#   * exchanging two neighbouring legs is a local change of basis, `_exchange_blocks`;
+#   * exchanging two neighbouring legs is a local change of basis;
 #   * contracting neighbouring legs a, ā with the invariant of V_a ⊗ V_ā projects on
-#     c_{k−1} = c_{k+1}, with the raw F-symbol F^{p a ā}_p[e, 1] as coefficient.
+#     c_{k−1} = c_{k+1}, with a factor for each channel.
 #
-# In the raw gauge all three are rational.  Normalizing the vertices and the cups only
-# multiplies each entry of the result by one overall factor √scale2: hence every entry of a
-# closed diagram is ±√(rational), and the whole computation also runs over a prime field.
+# They are computed from the modules of the legs alone, see `small_legs.jl`.  The alternative, used if
+# that loses too many digits, are trees of the raw (rational gauge) intertwiners of `symbols.jl`, with
+# `_exchange_blocks` and the raw F-symbols F^{p a ā}_p[e, 1].
+#
+# The vertices of the diagram and the cups are the raw ones, so that the result is rational.
+# Normalizing them only multiplies each entry of the result by one overall factor √scale2: hence
+# every entry of a closed diagram is ±√(rational), and the whole computation also runs over a prime
+# field.
 
 # A leg of a diagram: the number of its edge, and whether it is the second end of the edge, which
 # carries the conjugate irrep.
@@ -64,8 +68,9 @@ end
 # the matrix M of the tree with intermediate irrep e′
 _matrix_to(blocks, e′) = last(blocks[findfirst(((r, _),) -> r == e′, blocks)::Int])
 
-# Trees are packed in a vector: the chosen channel of every vertex placed so far, then
-# (c_k, μ_k) for each open leg, with irreps numbered by an _IrrepTable.
+# The state is a dictionary of blocks.  The key lists the irreps c₁, …, cₙ of the trees, as numbers in
+# an _IrrepTable.  The block has the coefficients for all multiplicity labels: it is an array with
+# the dimensions (N₁, …, Nₙ, channels of the vertices placed so far…), stored as a vector.
 struct _IrrepTable
     irreps::Vector{Irrep}
     index::Dict{Vector{Int}, Int}
@@ -76,58 +81,118 @@ _number!(t::_IrrepTable, r::Irrep) = get!(t.index, r.dynkin_labels) do
     length(t.irreps)
 end
 
-function _add!(state::Dict{Vector{Int}, T}, key, x::T) where {T}
-    iszero(x) && return
-    state[key] = get(state, key, zero(T)) + x
-    return
+struct _Block{T}
+    mult::Vector{Int}                      # N₁, …, Nₙ (shared between blocks, not to be modified)
+    x::Vector{T}
+end
+const _TreeState{T} = Dict{Vector{Int}, _Block{T}}
+
+# number of the irrep coupled before leg k + 1
+_coupled(key, k) = k == 0 ? 1 : key[k]
+
+# y[i, j′, l] += Σ_j x[i, j, l] M[j, j′], with i running over 1:A
+function _add_product!(y::Vector{T}, x::Vector{T}, M::Matrix{T}, A::Int) where {T}
+    n, n′ = size(M)
+    for l in 0:(length(x) ÷ (A * n) - 1), j′ in 1:n′, j in 1:n
+        m = M[j, j′]
+        iszero(m) && continue
+        dy, dx = A * (j′ - 1 + n′ * l), A * (j - 1 + n * l)
+        @inbounds @simd for i in 1:A
+            y[dy + i] += x[dx + i] * m
+        end
+    end
+    return y
 end
 
-_drop_zeros!(state) = filter!(kv -> !iszero(last(kv)), state)
+_drop_zeros!(state::_TreeState) = filter!(kv -> !all(iszero, last(kv).x), state)
 
-# append the vertex (a, b, c), for all channels μ; `m` vertices have been placed before
-function _append_vertex(state::Dict{Vector{Int}, T}, table, m::Int, a, b, c) where {T}
-    ia, ic, i1 = _number!(table, a), _number!(table, conjugate(c)), 1
-    out = Dict{Vector{Int}, T}()
-    for (key, x) in state, μ in 1:nsymbol(a, b, conjugate(c))
-        out[vcat(key[1:m], μ, key[(m + 1):end], ia, 1, ic, μ, i1, 1)] = x
+# The gauge of the trees, and with it the way the moves are computed:
+#   * `_RawGauge()`: the vertices of `intertwiner`; exchanges build V_p, V_e, V_e′ near their
+#     highest weights;
+#   * `_LegGauge()`: the vertices of `_gauge_basis`; moves only use the modules of the legs, see
+#     `small_legs.jl`.
+# Closed diagrams do not depend on it, as the vertices of the diagram are always the raw ones.
+struct _RawGauge end
+struct _LegGauge end
+
+# coefficients of the raw vertices of p ⊗ a → e (columns) in the basis of the gauge
+_raw_vertices(::_RawGauge, p, a, e, ::Type{T}) where {T} = (N = nsymbol(p, a, e); Matrix{T}(I, N, N))
+_raw_vertices(::_LegGauge, p, a, e, ::Type{T}) where {T} = _raw_in_gauge_basis(p, a, e, T)
+
+# the pairs e′ => M of the exchange, and the matrix of factors of the contraction, for the channel e
+_exchange_row(::_RawGauge, p, a, b, d, e, ::Type{T}) where {T} =
+    _exchange_blocks(p, a, b, d, T)[e.dynkin_labels]
+_exchange_row(::_LegGauge, p, a, b, d, e, ::Type{T}) where {T} =
+    _entry(_leg_exchange(p, a, b, d, T), e.dynkin_labels)
+_contraction(::_RawGauge, p, a, e, ::Type{T}) where {T} =
+    fsymbol(p, a, conjugate(a), p, e, _unit(p.algebra); T, normalized = false).F[:, :, 1, 1]
+_contraction(::_LegGauge, p, a, e, ::Type{T}) where {T} = _entry(_leg_contraction(p, a, T), e.dynkin_labels)
+
+# append the vertex (a, b, c), with all its channels
+function _append_vertex(state::_TreeState{T}, table, a, b, c, gauge) where {T}
+    cb, one_ = conjugate(c), table.irreps[1]
+    new = [_number!(table, a), _number!(table, cb), 1]
+    # 1 ⊗ a → a and c̄ ⊗ c → 1 have one channel
+    C = _raw_vertices(gauge, a, b, cb, T) .* only(_raw_vertices(gauge, one_, a, a, T)) .*
+        only(_raw_vertices(gauge, cb, c, one_, T))
+    out = _TreeState{T}()
+    for (key, block) in state
+        X = reshape(block.x, prod(block.mult), :)
+        out[vcat(key, new)] = _Block{T}(vcat(block.mult, 1, size(C, 1), 1),
+            [X[i, v] * C[ν, μ] for i in axes(X, 1), ν in axes(C, 1), v in axes(X, 2), μ in axes(C, 2)][:])
     end
     return out
 end
 
-# offset of leg k in the key, and the irrep coupled before it
-_slot(m, k) = m + 2k - 1
-_coupled(key, table, m, k) = k == 0 ? table.irreps[1] : table.irreps[key[_slot(m, k)]]
-
 # exchange the legs k (irrep a) and k + 1 (irrep b)
-function _exchange_legs(state::Dict{Vector{Int}, T}, table, m::Int, k::Int, a, b) where {T}
-    out = Dict{Vector{Int}, T}()
-    s = _slot(m, k)
-    for (key, x) in state
-        p, e, d = _coupled(key, table, m, k - 1), _coupled(key, table, m, k), _coupled(key, table, m, k + 1)
-        μ, ν = key[s + 1], key[s + 3]
-        for (e′, M) in _exchange_blocks(p, a, b, d, T)[e.dynkin_labels]
-            i = _number!(table, e′)
-            for ν′ in axes(M, 4), μ′ in axes(M, 3)
-                iszero(M[μ, ν, μ′, ν′]) && continue
-                new = copy(key)
-                new[s], new[s + 1], new[s + 3] = i, μ′, ν′
-                _add!(out, new, x * M[μ, ν, μ′, ν′])
+function _exchange_legs(state::_TreeState{T}, table, k::Int, a, b, gauge) where {T}
+    out = _TreeState{T}()
+    sizehint!(out, length(state))
+    # for the irreps p, e, d: the irreps e′, their multiplicities, and the matrices
+    Row = Vector{Tuple{Int, Int, Int, Matrix{T}}}
+    rows = Dict{NTuple{3, Int}, Row}()
+    new = Int[]
+    for (key, block) in state
+        ped = (_coupled(key, k - 1), key[k], key[k + 1])
+        row = get!(rows, ped) do
+            p, e, d = (table.irreps[i] for i in ped)
+            Row([(_number!(table, e′), size(M, 3), size(M, 4), reshape(M, size(M, 1) * size(M, 2), :))
+                 for (e′, M) in _exchange_row(gauge, p, a, b, d, e, T)])
+        end
+        A = prod(view(block.mult, 1:(k - 1)); init = 1)
+        copy!(new, key)
+        for (i, N, N′, M) in row
+            new[k] = i
+            target = get(out, new, nothing)
+            if target === nothing
+                mult = block.mult
+                if (mult[k], mult[k + 1]) != (N, N′)
+                    mult = copy(mult)
+                    mult[k], mult[k + 1] = N, N′
+                end
+                target = _Block{T}(mult, zeros(T, length(block.x) ÷ size(M, 1) * size(M, 2)))
+                out[copy(new)] = target
             end
+            _add_product!(target.x, block.x, M, A)
         end
     end
     return _drop_zeros!(out)
 end
 
 # contract the legs k (irrep a) and k + 1 (irrep ā) with the raw invariant of V_a ⊗ V_ā
-function _contract_legs(state::Dict{Vector{Int}, T}, table, m::Int, k::Int, a) where {T}
-    out = Dict{Vector{Int}, T}()
-    s = _slot(m, k)
-    ab, one_ = conjugate(a), table.irreps[1]
-    for (key, x) in state
-        p, e = _coupled(key, table, m, k - 1), _coupled(key, table, m, k)
-        p == _coupled(key, table, m, k + 1) || continue
-        F = fsymbol(p, a, ab, p, e, one_; T, normalized = false).F
-        _add!(out, deleteat!(copy(key), s:(s + 3)), x * F[key[s + 1], key[s + 3], 1, 1])
+function _contract_legs(state::_TreeState{T}, table, k::Int, a, gauge) where {T}
+    out = _TreeState{T}()
+    factors = Dict{NTuple{2, Int}, Matrix{T}}()
+    for (key, block) in state
+        p, e = _coupled(key, k - 1), key[k]
+        p == key[k + 1] || continue
+        F = get!(factors, (p, e)) do
+            reshape(_contraction(gauge, table.irreps[p], a, table.irreps[e], T), :, 1)
+        end
+        target = get!(out, deleteat!(copy(key), k:(k + 1))) do
+            _Block{T}(deleteat!(copy(block.mult), k:(k + 1)), zeros(T, length(block.x) ÷ length(F)))
+        end
+        _add_product!(target.x, block.x, F, prod(view(block.mult, 1:(k - 1)); init = 1))
     end
     return _drop_zeros!(out)
 end
@@ -155,26 +220,32 @@ function _close_edges!(op, legs::_Legs)
     end
 end
 
-# Order of the vertices.  An exchange with n legs open costs roughly the number of trees, taken
-# as 4ⁿ.  From every starting vertex, add the vertex that is cheapest next, and keep the best order.
-function _vertex_order(vertices::Vector{_Legs})
-    n = length(vertices)
-    # (score, cost, open legs) after adding the vertex v
-    function add(legs, v)
-        legs = vcat(legs, vertices[v])
-        cost = 4.0^length(legs)
-        _close_edges!(legs) do move, _
-            move == :exchange && (cost += 4.0^length(legs))
-        end
-        return cost + 4.0^length(legs), cost, legs
+# Add the vertex v to the open legs, and return the cost of its moves.  An exchange with n legs open
+# costs roughly the number of trees, taken as 4ⁿ.
+function _add_vertex!(legs::_Legs, vertices::Vector{_Legs}, v::Int)
+    append!(legs, vertices[v])
+    cost = Ref(4.0^length(legs))
+    _close_edges!(legs) do move, _
+        move == :exchange && (cost[] += 4.0^length(legs))
     end
+    return cost[]
+end
+
+# From every starting vertex, add the vertex that is cheapest next, and keep the best order.
+function _greedy_order(vertices::Vector{_Legs})
+    n = length(vertices)
     best, bestcost = collect(1:n), Inf
     for start in 1:n
-        _, total, legs = add(_Leg[], start)
+        legs = _Leg[]
+        total = _add_vertex!(legs, vertices, start)
         order = [start]
         while length(order) < n && total < bestcost
             left = setdiff(1:n, order)
-            steps = [add(legs, v) for v in left]
+            steps = map(left) do v
+                new = copy(legs)
+                cost = _add_vertex!(new, vertices, v)
+                return cost + 4.0^length(new), cost, new
+            end
             i = argmin(first.(steps))
             _, cost, legs = steps[i]
             push!(order, left[i])
@@ -182,7 +253,62 @@ function _vertex_order(vertices::Vector{_Legs})
         end
         total < bestcost && ((best, bestcost) = (order, total))
     end
-    return best
+    return best, bestcost
+end
+
+# Improve an order by simulated annealing: move one vertex at a time, and accept an increase of
+# log(cost) with the usual probability while the temperature falls.  The random numbers are the same
+# in every call, so the result is reproducible unless the time limit (in seconds) is reached.
+# Never worse than the given order.
+function _anneal_order(vertices::Vector{_Legs}, order::Vector{Int}, cost::Float64;
+                       sweeps::Int = 1500, time_limit::Float64 = 1.0)
+    n = length(vertices)
+    seed = 0x9e3779b97f4a7c15
+    random() = begin                       # xorshift64, uniform in (0, 1]
+        seed ⊻= seed << 13; seed ⊻= seed >> 7; seed ⊻= seed << 17
+        ((seed >> 11) + 1) / 2.0^53
+    end
+    best, bestcost = copy(order), cost
+    # legs[i], costs[i]: open legs and total cost before the i-th vertex of `order`
+    legs, costs = [_Leg[] for _ in 1:(n + 1)], zeros(n + 1)
+    new, newlegs, newcosts = copy(order), [_Leg[] for _ in 1:(n + 1)], zeros(n + 1)
+    # fill legs and costs from position i on; false if the cost exceeds the bound
+    function follow!(legs, costs, order, i, bound)
+        for j in i:n
+            copy!(legs[j + 1], legs[j])
+            costs[j + 1] = costs[j] + _add_vertex!(legs[j + 1], vertices, order[j])
+            costs[j + 1] <= bound || return false
+        end
+        return true
+    end
+    follow!(legs, costs, order, 1, Inf)
+    order = copy(order)
+    steps, stop = sweeps * n, time() + time_limit
+    for step in 1:steps
+        step % 256 == 0 && time() > stop && break
+        temperature = 0.05^(step / steps)
+        i, j = ceil(Int, n * random()), ceil(Int, n * random())
+        i == j && continue
+        copy!(new, order)
+        insert!(new, j, popat!(new, i))
+        from = min(i, j)
+        copy!(newlegs[from], legs[from])
+        newcosts[from] = costs[from]
+        follow!(newlegs, newcosts, new, from, costs[end] * random()^(-temperature)) || continue
+        order, new = new, order
+        for l in from:(n + 1)
+            legs[l], newlegs[l] = newlegs[l], legs[l]
+            costs[l] = newcosts[l]
+        end
+        costs[end] < bestcost && (bestcost = costs[end]; copy!(best, order))
+    end
+    return best, bestcost
+end
+
+# Order of the vertices.  Diagrams that are cheap in the greedy order are not worth a search.
+function _vertex_order(vertices::Vector{_Legs})
+    order, cost = _greedy_order(vertices)
+    return cost < 4.0^8 ? order : first(_anneal_order(vertices, order, cost))
 end
 
 # ---------------------------------------------------------------------------
@@ -192,6 +318,14 @@ end
 # The diagram with the given vertices, `irreps` being those of the edges.  Returns
 # `(value, scale2)`, arrays with one index per vertex.
 function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T}) where {T}
+    order = _vertex_order(vertices)
+    evaluate(gauge) = _raw_diagram(vertices, irreps, T, gauge, order)
+    return _small_legs_or(() -> evaluate(_RawGauge()), () -> evaluate(_LegGauge()), T)
+end
+
+# The same for a given gauge and order of the vertices; the result does not depend on them.
+function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T}, gauge,
+                      order::Vector{Int}) where {T}
     g = first(irreps).algebra
     triples = [Tuple(_leg_irrep(irreps, leg) for leg in v) for v in vertices]
     N = Tuple(nsymbol(a, b, conjugate(c)) for (a, b, c) in triples)
@@ -208,30 +342,28 @@ function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T
         sgn *= onej(c)
     end
 
-    order = _vertex_order(vertices)
     table = _IrrepTable(g)
-    state = Dict{Vector{Int}, T}(Int[] => one(T))
+    state = _TreeState{T}(Int[] => _Block{T}(Int[], [one(T)]))
     legs = _Leg[]
-    for (m, v) in enumerate(order)
-        state = _append_vertex(state, table, m - 1, triples[v]...)
+    for v in order
+        state = _append_vertex(state, table, triples[v]..., gauge)
         append!(legs, vertices[v])
         _close_edges!(legs) do move, k
             a = _leg_irrep(irreps, legs[k])
             if move == :exchange
-                state = _exchange_legs(state, table, m, k, a, _leg_irrep(irreps, legs[k + 1]))
+                state = _exchange_legs(state, table, k, a, _leg_irrep(irreps, legs[k + 1]), gauge)
             else
-                state = _contract_legs(state, table, m, k, a)
+                state = _contract_legs(state, table, k, a, gauge)
                 # the edge is joined with Z of its first end; Z_ā = ϰ_a Z_aᵀ
                 legs[k][2] && (sgn *= onej(a))
                 scale2 .*= T(dimension(a)) / intertwiner(a, conjugate(a), _unit(g); T).norms2[1]
             end
         end
     end
-    position = invperm(order)
-    for (key, x) in state
-        value[key[position]...] = sgn * x
-    end
-    return value, scale2
+    # the only tree left is the empty one; the channels are in the order of the contraction
+    haskey(state, Int[]) || return value, scale2
+    value = permutedims(reshape(state[Int[]].x, N[order]), invperm(order))
+    return sgn .* value, scale2
 end
 
 # u(1): each invariant is 1 if its charges add up to zero

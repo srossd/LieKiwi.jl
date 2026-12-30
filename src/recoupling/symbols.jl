@@ -214,11 +214,21 @@ function _fsymbol_raw(a, b, c, d, e, f, basis, T)
     if NA * NB * NC * ND == 0
         return (F = zeros(T, NA, NB, NC, ND), norms = (ones(T, NA), ones(T, NB), ones(T, NC), ones(T, ND)))
     end
+    # with exact types and a large a, only the modules of b, c and f are needed (`small_legs.jl`)
+    large() = _fsymbol_overlap(a, b, c, d, e, f, basis, T)
+    if basis == :lowering && !_isfloat(T) && dimension(a) >= max(64, 2 * dimension(b), 2 * dimension(c))
+        return _small_legs_or(large, () -> _fsymbol_small_legs(a, b, c, d, e, f, T), T)
+    end
+    return large()
+end
+
+# overlap of the two trees, in the parts of V_a, V_e and V_d near the highest weights
+function _fsymbol_overlap(a, b, c, d, e, f, basis, T)
     A = intertwiner(a, b, e; basis, T); B = intertwiner(e, c, d; basis, T)
     C = intertwiner(b, c, f; basis, T); D = intertwiner(a, f, d; basis, T)
     L = _left_vectors(A, B)
     R = _right_vectors(C, D)
-    F = _overlap(A.Ma, A.Mb, B.Mb, L, R, NA, NB, NC, ND, T)
+    F = _overlap(A.Ma, A.Mb, B.Mb, L, R, A.N, B.N, C.N, D.N, T)
     return (F = F, norms = (A.norms2, B.norms2, C.norms2, D.norms2))
 end
 
@@ -324,11 +334,10 @@ function _onej(a, basis)
     # basis-dependent sign; exact in the lowering basis, floating point for GT
     T = basis == :lowering ? Rational{BigInt} : Float64
     ab = conjugate(a)
-    Za = twoj(a; basis, T, normalized = false)
-    Zab = twoj(ab; basis, T, normalized = false)
     # ⟨cup(ā), swap(cup(a))⟩ in the metric of V_ā ⊗ V_a
-    s = tr(transpose(Zab.X) * Zab.gram_a * transpose(Za.X) * Za.gram_a)
-    _isfloat(T) && abs(abs(s) / sqrt(Za.norm2 * Zab.norm2) - 1) > 1e-8 &&
+    raw = _rsymbol_raw(a, ab, _unit(a.algebra), basis, T)
+    s = only(raw.R)
+    _isfloat(T) && abs(abs(s) / sqrt(only(raw.norms[1]) * only(raw.norms[2])) - 1) > 1e-8 &&
         error("2j symbols of $a and its conjugate are not related by a sign")
     return s > 0 ? 1 : -1
 end
