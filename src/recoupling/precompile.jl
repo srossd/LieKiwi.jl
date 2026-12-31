@@ -14,6 +14,8 @@
             twoj(q; T, normalized = false)
             asymbol(q, a, q; T, normalized = false)
             bsymbol(q, a, q; T, normalized = false)
+            contract_diagram([(1, 2, 3), (1, 5, 6), (2, 6, 4), (3, 4, 5)], Dict(i => a for i in 1:6);
+                             T, normalized = false)
         end
         fsymbol(a, a, a, a, a, a)
         fsymbol(q, q, qb, q, qb, a; T = Rational{BigInt})

@@ -143,6 +143,159 @@ const K33 = [(1, 2, 3), (4, 5, 6), (7, 8, 9), (1, 4, 7), (2, 5, 8), (3, 6, 9)]
         @test_throws ArgumentError contract_diagram(θ, Dict(i => o for i in 1:3); method = :other)
     end
 
+    # the moves of `small_legs.jl` against those with the vertices of `intertwiner`
+    @testset "Recoupling of small legs" begin
+        LK = LieKiwi
+        legs(vs) = (seen = Set(); [LK._Leg[(x, x in seen || (push!(seen, x); false)) for x in v] for v in vs])
+        evaluate(vs, irr, T, gauge, order = LK._vertex_order(legs(vs))) =
+            LK._raw_diagram(legs(vs), [irr[i] for i in 1:length(irr)], T, gauge, order)
+        all_edges(r, vs) = Dict(i => r for i in 1:(3 * length(vs) ÷ 2))
+        h, v, t8 = r2(1 // 2), r2(1), Irrep(SU(3), 2, 2)
+        spin7, vec7, adj7 = Irrep(SO(7), 0, 0, 1), Irrep(SO(7), 1, 0, 0), adjoint_irrep(SO(7))
+        s4, r16 = Irrep(Sp(4), 1, 0), Irrep(Sp(4), 1, 1)
+        s27 = Irrep(E_series(6), 1, 0, 0, 0, 0, 0)
+        @test dimension(s27) == 27
+        cases = [[(vs, all_edges(o, vs)) for vs in (TETRAHEDRON, PRISM, K33)];
+            # complex and pseudoreal irreps
+            (TETRAHEDRON, Dict(1 => o, 2 => o, 3 => o, 4 => q, 5 => qb, 6 => q));
+            (TETRAHEDRON, Dict(1 => v, 2 => h, 3 => h, 4 => v, 5 => h, 6 => h));
+            (TETRAHEDRON, Dict(1 => h, 2 => r2(3 // 2), 3 => v, 4 => h, 5 => r2(3 // 2), 6 => v));
+            (PRISM, Dict(1 => q, 2 => q, 3 => q, 4 => qb, 5 => o, 6 => o, 7 => q, 8 => qb, 9 => qb));
+            (K33, Dict(1 => h, 2 => h, 3 => v, 4 => h, 5 => v, 6 => h, 7 => v, 8 => h, 9 => h));
+            [(vs, Dict(1 => q, 2 => Irrep(SU(3), 0, 0), 3 => o)) for vs in
+                ([(1, 1, 2), (3, 3, 2)], [(2, 1, 1), (3, 2, 3)], [(1, 2, 1), (2, 3, 3)])];
+            ([(1, 2, 3), (1, 2, 3)], Dict(i => s27 for i in 1:3));
+            # multiplicities, also at the vertices of the trees only
+            (TETRAHEDRON, all_edges(t8, TETRAHEDRON));
+            (TETRAHEDRON, Dict(1 => t8, 2 => t8, 3 => t8, 4 => o, 5 => o, 6 => o));
+            # roots of different lengths
+            (TETRAHEDRON, all_edges(Irrep(G_series(2), 1, 0), TETRAHEDRON));
+            (K33, all_edges(Irrep(G_series(2), 0, 1), K33));
+            (TETRAHEDRON, Dict(1 => r16, 2 => r16, 3 => Irrep(Sp(4), 2, 0), 4 => s4, 5 => s4, 6 => Irrep(Sp(4), 2, 0)));
+            (TETRAHEDRON, Dict(1 => spin7, 2 => spin7, 3 => adj7, 4 => vec7, 5 => spin7, 6 => spin7));
+            (PRISM, all_edges(adj7, PRISM));
+            (TETRAHEDRON, all_edges(adjoint_irrep(Sp(6)), TETRAHEDRON));
+            (TETRAHEDRON, all_edges(Irrep(F_series(4), 0, 0, 0, 1), TETRAHEDRON))]
+        for (vs, irr) in cases
+            for T in (Q, P)
+                @test evaluate(vs, irr, T, LK._LegGauge()) == evaluate(vs, irr, T, LK._RawGauge())
+            end
+            x, y = evaluate(vs, irr, Float64, LK._LegGauge()), evaluate(vs, irr, Q, LK._LegGauge())
+            @test isapprox(x[1] .* sqrt.(x[2]), Float64.(y[1]) .* sqrt.(Float64.(y[2])); atol = 1e-13)
+        end
+        # the order of the vertices does not matter
+        for (vs, irr) in ((K33, all_edges(o, K33)), (PRISM, all_edges(Irrep(G_series(2), 0, 1), PRISM)),
+                          (TETRAHEDRON, all_edges(t8, TETRAHEDRON)))
+            n = length(vs)
+            results = [evaluate(vs, irr, P, LK._LegGauge(), order)
+                       for order in (1:n, n:-1:1, [2:2:n; 1:2:n], circshift(1:n, 2)) .|> collect]
+            @test !all(iszero, results[1][1]) || irr[1] != t8
+            @test allequal(results)
+        end
+
+        # vertices and F-symbols without the modules of the large irreps
+        for (a, b, c) in ((Irrep(SU(3), 3, 2), o, o), (Irrep(SU(3), 4, 1), q, t8), (Irrep(SO(7), 1, 1, 1), spin7, vec7),
+                          (Irrep(G_series(2), 1, 1), Irrep(G_series(2), 0, 1), Irrep(G_series(2), 1, 0)),
+                          (Irrep(Sp(4), 2, 2), r16, s4), (r2(5), v, h))
+            n = 0
+            for e in LK._channels(a, b), d in LK._channels(e, c), f in LK._channels(b, c)
+                nsymbol(a, f, d) > 0 && (n += 1) <= 12 || continue
+                @test LK._fsymbol_small_legs(a, b, c, d, e, f, P) == LK._fsymbol_overlap(a, b, c, d, e, f, :lowering, P)
+            end
+            e = last(LK._channels(a, b))
+            for T in (Q, LK.Fp{2305843009213693921})
+                X, Y = LK._raw_vertex(a, b, e, T), intertwiner(a, b, e; T)
+                @test X.norms2 == Y.norms2 && X.pivots == Y.pivots
+            end
+        end
+
+        # large legs lose digits in Float64: this is noticed
+        j = r2(30)
+        big_spin = Dict(i => j for i in 1:6)
+        @test_throws LK._SmallLegsError evaluate(TETRAHEDRON, big_spin, Float64, LK._LegGauge())
+        @test contract_diagram(TETRAHEDRON, big_spin) ≈ Float64.(contract_diagram(TETRAHEDRON, big_spin; T = Q))
+        # a small prime, for which dimensions of intermediate irreps vanish
+        F101 = LK.Fp{101}
+        @test contract_diagram(TETRAHEDRON, all_edges(o, TETRAHEDRON); T = F101, normalized = false).value ==
+              F101.(contract_diagram(TETRAHEDRON, all_edges(o, TETRAHEDRON); T = Q, normalized = false).value)
+    end
+
+    # cubic graphs in LCF notation: a cycle 1, …, n and the chords i — i + jumps[i]
+    function lcf(jumps, n)
+        chords = Dict{Tuple{Int, Int}, Int}()
+        return map(0:(n - 1)) do i
+            chord = get!(() -> n + length(chords) + 1, chords, minmax(i, mod(i + jumps[mod1(i + 1, length(jumps))], n)))
+            (mod1(i, n), i + 1, chord)
+        end
+    end
+    HEAWOOD, TUTTE_COXETER = lcf([5, -5], 14), lcf([-13, -9, 7, -7, 9, 13], 30)
+
+    @testset "Order of the contraction" begin
+        LK = LieKiwi
+        function open_legs(vs, order)
+            legs, n = LK._Leg[], 0
+            for v in order
+                LK._add_vertex!(legs, vs, v)
+                n = max(n, length(legs))
+            end
+            @test isempty(legs)
+            return n
+        end
+        for (graph, bound) in ((HEAWOOD, 7), (lcf([5, 7, -7, 7, -7, -5], 18), 8), (TUTTE_COXETER, 12))
+            seen = Set{Int}()
+            vs = [LK._Leg[(x, x in seen || (push!(seen, x); false)) for x in v] for v in graph]
+            order, cost = LK._greedy_order(vs)
+            # without the time limit, for slow machines
+            better, bettercost = LK._anneal_order(vs, order, cost; time_limit = Inf)
+            @test isperm(better) && bettercost <= cost
+            @test bettercost ≈ (legs = LK._Leg[]; sum(v -> LK._add_vertex!(legs, vs, v), better))
+            @test open_legs(vs, better) <= bound < open_legs(vs, order)
+            @test LK._anneal_order(vs, order, cost; time_limit = Inf) == (better, bettercost)
+            @test LK._anneal_order(vs, better, bettercost; sweeps = 1)[2] <= bettercost
+        end
+    end
+
+    # Blocks that cancel are dropped in Float64 as well, and do not spread as round-off.  Without this
+    # the peaks of these diagrams are about 1300 instead of 588, and 6300 instead of 3738.
+    @testset "Round-off is dropped" begin
+        LK = LieKiwi
+        for (graph, r) in ((HEAWOOD, adjoint_irrep(F_series(4))),
+                           (lcf([5, 7, -7, 7, -7, -5], 18), adjoint_irrep(G_series(2))))
+            seen = Set{Int}()
+            vs = [LK._Leg[(x, x in seen || (push!(seen, x); false)) for x in v] for v in graph]
+            order = LK._vertex_order(vs)
+            peaks = map((Float64, P)) do T
+                peak = Ref(0)
+                LK._raw_diagram(vs, fill(r, 3 * length(vs) ÷ 2), T, LK._LegGauge(), order;
+                                observe = (state, _) -> (peak[] = max(peak[], length(state))))
+                peak[]
+            end
+            @test peaks[1] == peaks[2] > 500
+        end
+        # not at the cost of small entries, compared with the largest
+        block(x) = LK._Block{Float64}(Int[], [x])
+        state = LK._TreeState{Float64}([1] => block(1.0), [2] => block(1e-12), [3] => block(1e-15), [4] => block(0.0))
+        @test Set(keys(LK._drop_zeros!(state))) == Set([[1], [2]])
+        @test isempty(LK._drop_zeros!(LK._TreeState{Float64}([1] => block(0.0))))
+    end
+
+    # The 56 of e₇ on a Hamiltonian cycle and the adjoint on the chords.  The values are for vertices
+    # (Tᵃ)ᵢⱼ and roots of length² 2: these have norm² dim(56) C(56) = 56 · 57/2, those of
+    # contract_diagram have norm 1.
+    @testset "Large diagrams of e₇" begin
+        s56, adj = Irrep(E_series(7), 0, 0, 0, 0, 0, 0, 1), adjoint_irrep(E_series(7))
+        dimension(s56) == 56 || (s56 = Irrep(E_series(7), 0, 0, 0, 0, 0, 1, 0))
+        @test dimension(s56) == 56
+        irr(n) = Dict(i => i <= n ? s56 : adj for i in 1:(3n ÷ 2))
+        norm2 = 56 * big(57) // 2
+        heawood, tutte = big(26549756856) // 2^7, -big(20217290138890929) // 4096
+        @test only(contract_diagram(HEAWOOD, irr(14); T = Q)) == SqrtRational(heawood / norm2^7)
+        @test only(contract_diagram(HEAWOOD, irr(14))) ≈ Float64(heawood / norm2^7)
+        @test only(contract_diagram(TUTTE_COXETER, irr(30))) ≈ Float64(tutte / norm2^15)
+        mod = contract_diagram(TUTTE_COXETER, irr(30); T = P, normalized = false)
+        @test only(mod.value)^2 * only(mod.scale2) == residue((tutte / norm2^15)^2)
+    end
+
     @testset "Product algebras" begin
         G = ProductAlgebra(SU(3), SU(2), U1(:Y))
         U, Qd, D = G([1, 0], [0], 2 // 3), G([1, 0], [1], 1 // 6), G([0, 0], [1], 1 // 2)
