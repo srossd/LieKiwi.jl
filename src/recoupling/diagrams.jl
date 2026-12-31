@@ -104,7 +104,17 @@ function _add_product!(y::Vector{T}, x::Vector{T}, M::Matrix{T}, A::Int) where {
     return y
 end
 
+# Drop the blocks that vanish.  With floating-point numbers a block that should cancel is left with
+# round-off, and would spread through all later moves.  The trees are orthonormal, so entries of
+# different blocks are comparable, and the error of the state is at least of the order of eps times its
+# largest entry: smaller blocks carry no information.
 _drop_zeros!(state::_TreeState) = filter!(kv -> !all(iszero, last(kv).x), state)
+function _drop_zeros!(state::_TreeState{T}) where {T <: AbstractFloat}
+    size(block) = maximum(abs, block.x; init = zero(T))
+    cutoff = _noise_level(T) * maximum(size, values(state); init = zero(T))
+    return filter!(kv -> size(last(kv)) > cutoff, state)
+end
+_noise_level(::Type{T}) where {T <: AbstractFloat} = 64 * eps(T)
 
 # The gauge of the trees, and with it the way the moves are computed:
 #   * `_RawGauge()`: the vertices of `intertwiner`; exchanges build V_p, V_e, V_e′ near their
@@ -324,8 +334,9 @@ function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T
 end
 
 # The same for a given gauge and order of the vertices; the result does not depend on them.
+# `observe(state, table)` is called after each move.
 function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T}, gauge,
-                      order::Vector{Int}) where {T}
+                      order::Vector{Int}; observe = Returns(nothing)) where {T}
     g = first(irreps).algebra
     triples = [Tuple(_leg_irrep(irreps, leg) for leg in v) for v in vertices]
     N = Tuple(nsymbol(a, b, conjugate(c)) for (a, b, c) in triples)
@@ -358,6 +369,7 @@ function _raw_diagram(vertices::Vector{_Legs}, irreps::Vector{<:Irrep}, ::Type{T
                 legs[k][2] && (sgn *= onej(a))
                 scale2 .*= T(dimension(a)) / intertwiner(a, conjugate(a), _unit(g); T).norms2[1]
             end
+            observe(state, table)
         end
     end
     # the only tree left is the empty one; the channels are in the order of the contraction

@@ -255,6 +255,30 @@ const K33 = [(1, 2, 3), (4, 5, 6), (7, 8, 9), (1, 4, 7), (2, 5, 8), (3, 6, 9)]
         end
     end
 
+    # Blocks that cancel are dropped in Float64 as well, and do not spread as round-off.  Without this
+    # the peaks of these diagrams are about 1300 instead of 588, and 6300 instead of 3738.
+    @testset "Round-off is dropped" begin
+        LK = LieKiwi
+        for (graph, r) in ((HEAWOOD, adjoint_irrep(F_series(4))),
+                           (lcf([5, 7, -7, 7, -7, -5], 18), adjoint_irrep(G_series(2))))
+            seen = Set{Int}()
+            vs = [LK._Leg[(x, x in seen || (push!(seen, x); false)) for x in v] for v in graph]
+            order = LK._vertex_order(vs)
+            peaks = map((Float64, P)) do T
+                peak = Ref(0)
+                LK._raw_diagram(vs, fill(r, 3 * length(vs) ÷ 2), T, LK._LegGauge(), order;
+                                observe = (state, _) -> (peak[] = max(peak[], length(state))))
+                peak[]
+            end
+            @test peaks[1] == peaks[2] > 500
+        end
+        # not at the cost of small entries, compared with the largest
+        block(x) = LK._Block{Float64}(Int[], [x])
+        state = LK._TreeState{Float64}([1] => block(1.0), [2] => block(1e-12), [3] => block(1e-15), [4] => block(0.0))
+        @test Set(keys(LK._drop_zeros!(state))) == Set([[1], [2]])
+        @test isempty(LK._drop_zeros!(LK._TreeState{Float64}([1] => block(0.0))))
+    end
+
     # The 56 of e₇ on a Hamiltonian cycle and the adjoint on the chords.  The values are for vertices
     # (Tᵃ)ᵢⱼ and roots of length² 2: these have norm² dim(56) C(56) = 56 · 57/2, those of
     # contract_diagram have norm 1.
